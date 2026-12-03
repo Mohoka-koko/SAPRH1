@@ -111,6 +111,7 @@ urlpatterns = [
     path('api/resolver-lineas-modificacion/', views.api_resolver_lineas_modificacion, name='api_resolver_lineas_modificacion'),
     path('api/proximo-asiento/', views.api_proximo_asiento, name='api_proximo_asiento'),
     path('api/saldo-linea/', views.api_saldo_linea, name='api_saldo_linea'),
+    path('api/saldos-lineas/', views.api_saldos_lineas, name='api_saldos_lineas'),
     path('api/codigos-pago/', views.api_codigos_pago, name='api_codigos_pago'),
 
     # ── OP Personal: guardado automático (borrador "Revisar") y completado ──
@@ -156,5 +157,4 @@ urlpatterns = [
     path('acceso-denegado/', views.acceso_denegado, name='acceso_denegado'),
 
     path('', include('dashboards.notificaciones_urls')),
-    
 ]

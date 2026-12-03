@@ -137,37 +137,95 @@
     background: #fafafa;
 }
 
-/* ── Indicadores de estado ── */
-.estado {
+/* ── Switch de estado (verde = activo, rojo = dado de baja) ── */
+.switch-estado {
+    position: relative;
     display: inline-block;
+    width: 56px;
+    height: 30px;
+    vertical-align: middle;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.switch-estado .chk-estado {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: inherit;
+    z-index: 2;
+}
+
+.switch-pista {
+    position: absolute;
+    inset: 0;
+    box-sizing: border-box;
+    border-radius: 999px;
+    border: 2px solid #e11d2e;
+    background: linear-gradient(180deg, #ef3341 0%, #dc1f2e 100%);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.12);
+    transition: background 0.25s ease, border-color 0.25s ease;
+}
+
+.chk-estado:checked + .switch-pista {
+    border-color: #14a14f;
+    background: linear-gradient(180deg, #16c062 0%, #0fa850 100%);
+}
+
+.switch-perilla {
+    position: absolute;
+    top: 50%;
+    left: 2px;
+    width: 22px;
+    height: 22px;
+    margin-top: -11px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+    transition: left 0.25s ease;
+}
+
+.chk-estado:checked + .switch-pista .switch-perilla {
+    left: calc(100% - 24px);
+}
+
+/* Iconos: ✕ a la derecha (baja), ✓ a la izquierda (activo) */
+.switch-icono {
+    position: absolute;
+    top: 50%;
     width: 12px;
     height: 12px;
-    border-radius: 50%;
+    margin-top: -6px;
+    fill: none;
+    stroke: #ffffff;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    opacity: 0;
+    transition: opacity 0.2s ease;
 }
 
-.estado.verde { background: #22c55e; }
-.estado.rojo  { background: #ef4444; }
+.switch-icono-ok { left: 9px; }
+.switch-icono-no { right: 9px; }
 
-/* ── Botones de acción en tabla ── */
-.btn-icon {
-    background: none;
-    border: none;
-    cursor: pointer;
-    font-size: 1.1rem;
-    padding: 4px 10px;
-    border-radius: var(--radius-sm);
-    transition: background 0.2s, color 0.2s, transform 0.2s;
+.chk-estado:checked + .switch-pista .switch-icono-ok { opacity: 1; }
+.chk-estado:not(:checked) + .switch-pista .switch-icono-no { opacity: 1; }
+
+.chk-estado:focus-visible + .switch-pista {
+    outline: 3px solid rgba(79, 70, 229, 0.35);
+    outline-offset: 2px;
 }
 
-.btn-icon:hover {
-    transform: translateY(-1px);
+/* Mientras hay una solicitud en proceso */
+.switch-estado.cargando { cursor: progress; }
+.switch-estado.cargando .switch-pista { opacity: 0.55; }
+
+@media (prefers-reduced-motion: reduce) {
+    .switch-pista, .switch-perilla, .switch-icono { transition: none; }
 }
-
-.btn-baja       { color: #ef4444; }
-.btn-baja:hover { background: #fee2e2; }
-
-.btn-reactivar       { color: #22c55e; }
-.btn-reactivar:hover { background: #dcfce7; }
 
 /* ── Modal de confirmación ── */
 .modal-overlay {

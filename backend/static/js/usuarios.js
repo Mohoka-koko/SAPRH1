@@ -8,37 +8,26 @@ function getCsrfToken() {
     return match ? match[1] : '';
 }
 
-// Crea el botón de la columna "Acción" sin insertar el nombre en HTML
-function crearBotonAccion(tipo, usuarioId, nombre) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    if (tipo === 'baja') {
-        btn.className = 'btn-icon btn-baja';
-        btn.title = 'Dar de baja';
-        btn.textContent = '✖';
-        btn.addEventListener('click', () => confirmarBaja(usuarioId, nombre));
-    } else {
-        btn.className = 'btn-icon btn-reactivar';
-        btn.title = 'Reactivar usuario';
-        btn.textContent = '↺';
-        btn.addEventListener('click', () => confirmarReactivar(usuarioId, nombre));
-    }
-    return btn;
-}
+/* ===== SWITCH DE ESTADO (activo / dado de baja) =====
+   Reutiliza los endpoints existentes (usuarios-baja / usuarios-reactivar) y el
+   modal de confirmación. El interruptor NO se mueve solo: el click se frena,
+   se pide confirmación y el estado visual cambia únicamente cuando el
+   servidor confirma la operación. */
+let cambioEstadoEnCurso = false;
 
-function confirmarBaja(usuarioId, nombreUsuario) {
+function confirmarBaja(chk) {
     document.getElementById('modal-titulo').textContent = 'Confirmar baja';
     document.getElementById('modal-mensaje').textContent =
-        `¿Estás seguro que querés dar de baja a ${nombreUsuario}?`;
-    document.getElementById('btn-confirmar-accion').onclick = () => ejecutarBaja(usuarioId, nombreUsuario);
+        `¿Está seguro de que desea dar de baja a ${chk.dataset.nombre}?`;
+    document.getElementById('btn-confirmar-accion').onclick = () => cambiarEstado(chk, 'baja');
     document.getElementById('modal-baja').style.display = 'flex';
 }
 
-function confirmarReactivar(usuarioId, nombreUsuario) {
+function confirmarReactivar(chk) {
     document.getElementById('modal-titulo').textContent = 'Confirmar reactivación';
     document.getElementById('modal-mensaje').textContent =
-        `¿Querés reactivar a ${nombreUsuario}?`;
-    document.getElementById('btn-confirmar-accion').onclick = () => ejecutarReactivar(usuarioId, nombreUsuario);
+        `¿Está seguro de que desea reactivar a ${chk.dataset.nombre}?`;
+    document.getElementById('btn-confirmar-accion').onclick = () => cambiarEstado(chk, 'reactivar');
     document.getElementById('modal-baja').style.display = 'flex';
 }
 
@@ -54,57 +43,77 @@ document.getElementById('modal-baja')?.addEventListener('click', (e) => {
     if (e.target.id === 'modal-baja') cerrarModal();
 });
 
-function ejecutarBaja(usuarioId, nombreUsuario) {
-    cerrarModal();
-    fetch(`/admin-dashboard/usuarios-baja/${usuarioId}/`, {
-        method: 'POST',
-        headers: {
-            'X-CSRFToken': getCsrfToken(),
-            'Content-Type': 'application/json',
-        },
-    })
-    .then(response => response.json())
-    .then(data => {
-        if (data.ok) {
-            document.getElementById(`fecha-baja-${usuarioId}`).textContent = data.fecha_baja;
-            const estado = document.getElementById(`estado-${usuarioId}`);
-            estado.classList.remove('verde');
-            estado.classList.add('rojo');
-            estado.title = 'Dado de baja';
-            const fila = document.getElementById(`fila-usuario-${usuarioId}`);
-            fila.classList.add('usuario-inactivo');
-            const btnTd = fila.querySelector('.btn-baja').parentElement;
-            btnTd.replaceChildren(crearBotonAccion('reactivar', usuarioId, data.nombre || nombreUsuario));
-        }
-    })
-    .catch(() => alert('Error de conexión. Intentá de nuevo.'));
+// Bloquea/desbloquea todos los switches mientras hay una solicitud en proceso
+function bloquearSwitchesEstado(bloquear) {
+    document.querySelectorAll('.chk-estado').forEach((c) => {
+        c.disabled = bloquear;
+        c.closest('.switch-estado')?.classList.toggle('cargando', bloquear);
+    });
 }
 
-function ejecutarReactivar(usuarioId, nombreUsuario) {
-    cerrarModal();
-    fetch(`/admin-dashboard/usuarios-reactivar/${usuarioId}/`, {
-        method: 'POST',
-        headers: {
-            'X-CSRFToken': getCsrfToken(),
-            'Content-Type': 'application/json',
-        },
-    })
-    .then(response => response.json())
-    .then(data => {
-        if (data.ok) {
-            document.getElementById(`fecha-baja-${usuarioId}`).textContent = '—';
-            const estado = document.getElementById(`estado-${usuarioId}`);
-            estado.classList.remove('rojo');
-            estado.classList.add('verde');
-            estado.title = 'Activo';
-            const fila = document.getElementById(`fila-usuario-${usuarioId}`);
-            fila.classList.remove('usuario-inactivo');
-            const btnTd = fila.querySelector('.btn-reactivar').parentElement;
-            btnTd.replaceChildren(crearBotonAccion('baja', usuarioId, data.nombre || nombreUsuario));
-        }
-    })
-    .catch(() => alert('Error de conexión. Intentá de nuevo.'));
+// Refleja en pantalla un estado YA confirmado por el servidor
+function aplicarEstado(chk, activo, data) {
+    const id = chk.dataset.id;
+    chk.checked = activo;
+    chk.dataset.activo = activo ? 'true' : 'false';
+    const label = chk.closest('.switch-estado');
+    if (label) {
+        label.title = activo
+            ? 'Activo: deslizar para dar de baja'
+            : 'Dado de baja: deslizar para reactivar';
+    }
+    document.getElementById(`fila-usuario-${id}`)?.classList.toggle('usuario-inactivo', !activo);
+    const fechaBaja = document.getElementById(`fecha-baja-${id}`);
+    if (fechaBaja) fechaBaja.textContent = activo ? '—' : (data.fecha_baja || '—');
 }
+
+async function cambiarEstado(chk, accion) {
+    cerrarModal();
+    if (cambioEstadoEnCurso) return;
+    cambioEstadoEnCurso = true;
+    bloquearSwitchesEstado(true);
+
+    const url = accion === 'baja'
+        ? `/admin-dashboard/usuarios-baja/${chk.dataset.id}/`
+        : `/admin-dashboard/usuarios-reactivar/${chk.dataset.id}/`;
+    try {
+        const resp = await fetch(url, {
+            method: 'POST',
+            headers: {
+                'X-CSRFToken': getCsrfToken(),
+                'Content-Type': 'application/json',
+            },
+        });
+        let data = {};
+        try { data = await resp.json(); } catch (_) {}
+        if (!resp.ok || !data.ok) throw new Error(data.error || `Error ${resp.status}`);
+
+        aplicarEstado(chk, accion === 'reactivar', data);
+        const nombre = data.nombre || chk.dataset.nombre;
+        avisarPermiso(accion === 'baja'
+            ? `${nombre} fue dado de baja.`
+            : `${nombre} fue reactivado.`);
+    } catch (err) {
+        // El switch conserva su estado anterior (nunca se movió)
+        avisarPermiso(`No se pudo ${accion === 'baja' ? 'dar de baja' : 'reactivar'}: ${err.message}`, 'error');
+    } finally {
+        bloquearSwitchesEstado(false);
+        cambioEstadoEnCurso = false;
+    }
+}
+
+document.querySelectorAll('.chk-estado').forEach((chk) => {
+    chk.addEventListener('click', (e) => {
+        // Se frena el cambio visual: lo decide el servidor tras la confirmación
+        e.preventDefault();
+        if (cambioEstadoEnCurso) return;
+        // Durante el click el navegador ya invirtió chk.checked, así que NO sirve
+        // para saber el estado actual. Se usa data-activo (estado real confirmado).
+        const estaActivo = chk.dataset.activo === 'true';
+        if (estaActivo) confirmarBaja(chk);       // activo  → se solicita BAJA
+        else confirmarReactivar(chk);             // de baja → se solicita ALTA
+    });
+});
 
 /* ===== ROL → ÁREA AUTOMÁTICO ===== */
 const selectRol  = document.getElementById('nuevo-rol');
@@ -154,9 +163,10 @@ document.addEventListener('DOMContentLoaded', () => {
 /* ===== PERMISO "IMPUTAR EN NEGATIVO" (solo Personal administrativo) =====
    El Administrador autoriza o quita, por usuario, la posibilidad de imputar
    sobre líneas sin saldo. La regla real se valida siempre en el backend. */
-function avisarPermiso(mensaje) {
+function avisarPermiso(mensaje, tipo = 'exito') {
     const toast = document.getElementById('toast');
     if (!toast) { alert(mensaje); return; }
+    toast.className = 'toast ' + (tipo === 'error' ? 'toast-error' : 'toast-exito');
     toast.textContent = mensaje;
     toast.style.display = 'block';
     clearTimeout(toast._timer);
@@ -219,7 +229,7 @@ document.querySelectorAll('.chk-saldo-negativo').forEach((chk) => {
         } catch (err) {
             chk.checked = !permitir;   // vuelve al estado anterior
             refrescarPermiso(chk, false);
-            avisarPermiso(`No se pudo cambiar el permiso: ${err.message}`);
+            avisarPermiso(`No se pudo cambiar el permiso: ${err.message}`, 'error');
         } finally {
             chk.disabled = false;
         }

@@ -83,7 +83,6 @@
             <th>Imputar en negativo</th>
             <th>Fecha de Alta</th>
             <th>Fecha de Baja</th>
-            <th>Acción</th>
             <th>Estado</th>
           </tr>
         </thead>
@@ -125,36 +124,29 @@
               {% endif %}
             </td>
 
-            <td data-label="Acción">
-              {% if u.is_active %}
-                <!-- Botón dar de baja -->
-                <button
-                  type="button"
-                  class="btn-icon btn-baja"
-                  title="Dar de baja"
-                  onclick="confirmarBaja({{ u.id }}, '{{ u.nombre|escapejs }}')"
-                >✖</button>
-              {% else %}
-                <!-- Botón reactivar -->
-                <button
-                  type="button"
-                  class="btn-icon btn-reactivar"
-                  title="Reactivar usuario"
-                  onclick="confirmarReactivar({{ u.id }}, '{{ u.nombre|escapejs }}')"
-                >↺</button>
-              {% endif %}
-            </td>
-
             <td data-label="Estado">
-              <span
-                id="estado-{{ u.id }}"
-                class="estado {% if u.is_active %}verde{% else %}rojo{% endif %}"
-                title="{% if u.is_active %}Activo{% else %}Dado de baja{% endif %}"
-              ></span>
+              <label class="switch-estado" title="{% if u.is_active %}Activo: deslizar para dar de baja{% else %}Dado de baja: deslizar para reactivar{% endif %}">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  id="estado-{{ u.id }}"
+                  class="chk-estado"
+                  data-id="{{ u.id }}"
+                  data-nombre="{{ u.nombre|escapejs }}"
+                  data-activo="{% if u.is_active %}true{% else %}false{% endif %}"
+                  aria-label="Estado de {{ u.nombre }}"
+                  {% if u.is_active %}checked{% endif %}
+                >
+                <span class="switch-pista" aria-hidden="true">
+                  <svg class="switch-icono switch-icono-ok" viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>
+                  <svg class="switch-icono switch-icono-no" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                  <span class="switch-perilla"></span>
+                </span>
+              </label>
             </td>
           </tr>
           {% empty %}
-          <tr class="fila-vacia"><td colspan="8">No hay usuarios registrados.</td></tr>
+          <tr class="fila-vacia"><td colspan="7">No hay usuarios registrados.</td></tr>
           {% endfor %}
         </tbody>
       </table>

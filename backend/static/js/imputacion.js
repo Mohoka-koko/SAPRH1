@@ -72,36 +72,79 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     const tablaSaldosBody = document.getElementById("tabla-saldos-body");
+    const panelSaldosModo = document.getElementById("panel-saldos-modo");
+
+    // ═══════════════════════════════════════════════════════════════
+    //  PANEL «SALDOS DISPONIBLES»
+    //
+    //  · Saldo REAL = LineaPresupuestaria.saldo_actual (base de datos), por id de línea.
+    //    Se carga con /api/resolver-lineas/ y se mantiene fresco con /api/saldos-lineas/.
+    //  · Modo "simulado" (formulario nuevo o borrador en Revisar): se muestra
+    //    saldo real − importes de las filas del formulario sobre esa línea, acumulado
+    //    fila por fila (igual que valida el servidor al completar). Es solo un cálculo
+    //    en pantalla: NO escribe nada en la base de datos.
+    //  · Modo "real" (imputación en Listo / modo ver): se muestra el saldo real tal cual.
+    //    Los importes ya están descontados en la base y NO se vuelven a restar.
+    // ═══════════════════════════════════════════════════════════════
+    const saldosReales = {};
+    let modoSaldo = (typeof MODO !== "undefined" && MODO === "ver") ? "real" : "simulado";
+
+    const aCentavos = (n) => Math.round(Number(n) * 100);
+    const formatoSaldo = (centavos) =>
+        `$ ${(centavos / 100).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+    // Año de un valor "YYYY-MM-DD" sin pasar por Date (evita el corrimiento por huso horario)
+    function anioDeFecha(valor) {
+        const m = /^(\d{4})-/.exec(valor || "");
+        return m ? parseInt(m[1], 10) : new Date().getFullYear();
+    }
+    const ejercicioFormulario = () => anioDeFecha(fechaInput?.value);
+
+    function lineaIdDeFila(fila) {
+        const selectFf = fila.querySelectorAll(".cod")[6];
+        if (!selectFf || !selectFf.value) return null;
+        return selectFf.options[selectFf.selectedIndex]?.dataset.lineaId || null;
+    }
+
+    function actualizarRotuloModo() {
+        if (!panelSaldosModo) return;
+        panelSaldosModo.dataset.modo = modoSaldo;
+        panelSaldosModo.textContent = modoSaldo === "simulado"
+            ? "SIMULACIÓN · no modifica el presupuesto real"
+            : "SALDO REAL";
+    }
 
     function actualizarPanelSaldos() {
         if (!tablaSaldosBody) return;
-    
-        const filas = document.querySelectorAll("#filas-body tr");
+        actualizarRotuloModo();
+
+        const descontado = {};   // centavos acumulados por línea (solo en modo simulado)
         let filasHtml = "";
-    
-        filas.forEach((fila, index) => {
-            const numeroFila = index + 1; // posición real en el formulario, siempre fija
-            const cods = fila.querySelectorAll(".cod");
-            const selectFf = cods[6];
-    
+
+        document.querySelectorAll("#filas-body tr").forEach((fila, index) => {
+            const numeroFila = index + 1;   // posición real en el formulario, siempre fija
+            const lineaId = lineaIdDeFila(fila);
+
             let saldoHtml = "-----";
             let saldoNegativo = false;
-    
-            if (selectFf && selectFf.value) {
-                const opcionSeleccionada = selectFf.options[selectFf.selectedIndex];
-                const saldoRaw = opcionSeleccionada?.dataset.saldo;
-    
-                if (saldoRaw !== undefined && saldoRaw !== "") {
-                    const saldo = parseFloat(saldoRaw);
-                    if (!isNaN(saldo)) {
-                        saldoHtml = `$ ${saldo.toLocaleString("es-AR", {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
-                        saldoNegativo = saldo < 0;
+
+            if (lineaId !== null && saldosReales[lineaId] !== undefined) {
+                let centavos = aCentavos(saldosReales[lineaId]);
+
+                if (modoSaldo === "simulado") {
+                    const importe = parseFloat(fila.querySelector(".importe-input")?.value);
+                    if (!isNaN(importe) && importe > 0) {
+                        descontado[lineaId] = (descontado[lineaId] || 0) + aCentavos(importe);
                     }
+                    centavos -= descontado[lineaId] || 0;
                 }
+
+                saldoHtml = formatoSaldo(centavos);
+                saldoNegativo = centavos < 0;
             }
-    
+
             const claseSaldo = saldoHtml === "-----" ? "saldo-pendiente" : "saldo-verde";
-    
+
             filasHtml += `
                 <tr>
                     <td>${numeroFila}</td>
@@ -109,8 +152,71 @@ document.addEventListener("DOMContentLoaded", function () {
                 </tr>
             `;
         });
-    
+
         tablaSaldosBody.innerHTML = filasHtml;
+    }
+
+    // Saldo real fresco desde el servidor (solo lectura). Gana siempre la consulta más nueva.
+    let generacionRefresco = 0;
+    async function refrescarSaldosReales() {
+        const ids = [...new Set(
+            Array.from(document.querySelectorAll("#filas-body tr")).map((f) => lineaIdDeFila(f)).filter(Boolean)
+        )];
+        if (!ids.length) return;
+
+        const miGeneracion = ++generacionRefresco;
+        try {
+            const resp = await fetch(`/api/saldos-lineas/?ids=${ids.join(",")}`);
+            if (!resp.ok) return;
+            const data = await resp.json();
+            if (miGeneracion !== generacionRefresco) return;   // llegó una consulta más nueva
+            Object.entries(data.saldos || {}).forEach(([id, saldo]) => {
+                saldosReales[id] = parseFloat(saldo);
+            });
+            actualizarPanelSaldos();
+        } catch (err) {
+            console.error("Error actualizando saldos:", err);
+        }
+    }
+
+    // La imputación acaba de pasar a Listo: el trigger ya descontó en la base. Se aplica el
+    // mismo descuento en pantalla (sin parpadeo con el saldo anterior) y se reemplaza
+    // enseguida por el saldo real que informa el servidor. Nunca se resta dos veces.
+    function pasarAModoReal() {
+        if (modoSaldo === "simulado") {
+            const porLinea = {};
+            document.querySelectorAll("#filas-body tr").forEach((fila) => {
+                const id = lineaIdDeFila(fila);
+                const importe = parseFloat(fila.querySelector(".importe-input")?.value);
+                if (id !== null && !isNaN(importe) && importe > 0) {
+                    porLinea[id] = (porLinea[id] || 0) + aCentavos(importe);
+                }
+            });
+            Object.entries(porLinea).forEach(([id, centavos]) => {
+                if (saldosReales[id] !== undefined) {
+                    saldosReales[id] = (aCentavos(saldosReales[id]) - centavos) / 100;
+                }
+            });
+            modoSaldo = "real";
+        }
+        actualizarPanelSaldos();
+        refrescarSaldosReales();
+    }
+
+    // Cada cambio de importe recalcula la simulación al instante (sin red)
+    filasBody?.addEventListener("input", (e) => {
+        if (e.target.classList?.contains("importe-input")) actualizarPanelSaldos();
+    });
+
+    // Refresco periódico mientras la pestaña está visible, y al volver a ella
+    const REFRESCO_SALDOS_MS = 30000;
+    if (tablaSaldosBody) {
+        setInterval(() => {
+            if (document.visibilityState === "visible") refrescarSaldosReales();
+        }, REFRESCO_SALDOS_MS);
+        document.addEventListener("visibilitychange", () => {
+            if (document.visibilityState === "visible") refrescarSaldosReales();
+        });
     }
 
     function agregarEventosImporte() {
@@ -181,6 +287,19 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     establecerFechaActual();
+
+    // Si cambia el AÑO de la fecha, las líneas presupuestarias son otras (otro ejercicio):
+    // se vuelven a resolver las fuentes de cada fila sin pisar el concepto escrito.
+    let ejercicioResuelto = ejercicioFormulario();
+    fechaInput?.addEventListener("change", () => {
+        const anio = ejercicioFormulario();
+        if (anio === ejercicioResuelto) {
+            refrescarSaldosReales();
+            return;
+        }
+        ejercicioResuelto = anio;
+        document.querySelectorAll("#filas-body tr").forEach((f) => f._recargarFuentes?.());
+    });
 
     function agregarNuevaFila() {
         if (!filaBase || !filasBody) return;
@@ -304,6 +423,7 @@ document.addEventListener("DOMContentLoaded", function () {
             opt.dataset.codigo = String(l.fuente_codigo);
             opt.dataset.saldo = l.saldo_actual;
             opt.dataset.lineaId = l.linea_id;
+            saldosReales[l.linea_id] = parseFloat(l.saldo_actual);   // saldo real fresco
             select.appendChild(opt);
         });
         configurarVisualizacionCodigo(select);
@@ -405,38 +525,57 @@ document.addEventListener("DOMContentLoaded", function () {
                 .catch((err) => console.error("Error cargando actividades:", err));
         });
     
-        async function intentarAutocompletar() {
+        // Resuelve las líneas (una por fuente) de la combinación PRG/PRY/A-O/PAR para el
+        // ejercicio de la FECHA del formulario. actualizarConcepto=false se usa al cambiar el
+        // año de la fecha: conserva el concepto escrito y la fuente elegida si sigue existiendo.
+        async function resolverFuentes(actualizarConcepto = true) {
             if (!selectAo.value || !selectPar.value || !selectPrg.value || !selectPry.value) return;
-        
-            const ejercicio = new Date().getFullYear();
+
             const params = new URLSearchParams({
                 programa_id:  selectPrg.value,
                 proyecto_id:  selectPry.value,
                 actividad_id: selectAo.value,
                 partida_id:   selectPar.value,
-                ejercicio:    ejercicio,
+                ejercicio:    ejercicioFormulario(),
                 incluir_sin_saldo: "1",   // el backend solo lo acepta si el usuario está autorizado
             });
-        
+
             try {
                 const resp = await fetch(`/api/resolver-lineas/?${params.toString()}`);
                 const data = await resp.json();
                 const proveedorInput = fila.querySelector(".proveedor-input");
-        
+                const fuenteAnterior = selectFf.value;
+
                 if (resp.ok && data.lineas?.length > 0) {
-                    proveedorInput.value = data.lineas[0].denominacion;
-                    proveedorInput.style.borderColor = "green";
+                    if (actualizarConcepto) {
+                        proveedorInput.value = data.lineas[0].denominacion;
+                        proveedorInput.style.borderColor = "green";
+                    }
                     llenarSelectFuentes(selectFf, data.lineas);
+                    if (!actualizarConcepto && fuenteAnterior
+                        && data.lineas.some((l) => String(l.fuente_id) === fuenteAnterior)) {
+                        selectFf.value = fuenteAnterior;
+                    } else if (!actualizarConcepto && fuenteAnterior) {
+                        mostrarMensajeValidacion("Cambió el ejercicio de la fecha: revisá la fuente de financiamiento (FF) de las filas afectadas.");
+                    }
                 } else {
-                    proveedorInput.value = "";
-                    proveedorInput.style.borderColor = "red";
+                    if (actualizarConcepto) {
+                        proveedorInput.value = "";
+                        proveedorInput.style.borderColor = "red";
+                    } else if (fuenteAnterior) {
+                        mostrarMensajeValidacion("Cambió el ejercicio de la fecha: no hay línea presupuestaria para alguna fila en ese ejercicio. Revisá la codificación.");
+                    }
                     llenarSelectFuentes(selectFf, []);
                 }
+                actualizarPanelSaldos();
             } catch (err) {
                 console.error("Error resolviendo línea:", err);
             }
         }
-    
+
+        function intentarAutocompletar() { return resolverFuentes(true); }
+        fila._recargarFuentes = () => resolverFuentes(false);
+
         selectAo.addEventListener("change", intentarAutocompletar);
         selectPar.addEventListener("change", intentarAutocompletar);
         selectFf.addEventListener("change", actualizarPanelSaldos);
@@ -471,164 +610,7 @@ document.addEventListener("DOMContentLoaded", function () {
         mensajeValidacion.hidden = false;
     }
 
-    let guardando = false;
-
-    async function guardarImputacion() {
-        if (guardando) return;
-        if (mensajeValidacion) {
-            mensajeValidacion.hidden = true;
-            mensajeValidacion.classList.remove("mensaje-exito");
-        }
-        guardando = true;
-        guardarBtn.disabled    = true;
-        guardarBtn.textContent = "Guardando...";
-
-        try {
-            const expedienteVariable = document.getElementById("input-expediente")?.value.trim();
-            const fecha         = document.getElementById("fecha-actual")?.value;
-            const nroExpediente = `${expedienteVariable}${SUFIJO_EXPEDIENTE}`;
-
-            const camposEncabezadoFaltantes = [];
-            if (!expedienteVariable) camposEncabezadoFaltantes.push("N° de expediente");
-            if (!fecha) camposEncabezadoFaltantes.push("fecha");
-            const asientoManual = asientoInput?.value.trim() || "";
-            if (!asientoManual) camposEncabezadoFaltantes.push("N° de asiento");
-            if (camposEncabezadoFaltantes.length > 0) {
-                mostrarMensajeValidacion(`Te falta completar: ${camposEncabezadoFaltantes.join(" y ")}.`);
-                return;
-            }
-
-            const filasActuales = document.querySelectorAll("#filas-body tr");
-            const detalles = [];
-
-            for (const fila of filasActuales) {
-                const cods      = fila.querySelectorAll(".cod");
-                const selectPrg = cods[1];
-                const selectPry = cods[3];
-                const selectAo  = cods[4];
-                const selectPar = cods[5];
-                const selectFf  = cods[6];
-                const proveedor = fila.querySelector(".proveedor-input")?.value.trim();
-                const importeRaw = fila.querySelector(".importe-input")?.value.trim();
-
-                if (!selectPrg?.value && !selectPry?.value && !selectAo?.value
-                    && !selectPar?.value && !selectFf?.value && !proveedor && !importeRaw) {
-                    continue;
-                }
-
-                const camposFilaFaltantes = [];
-                if (!selectPrg?.value) camposFilaFaltantes.push("PRG");
-                if (!selectPry?.value) camposFilaFaltantes.push("PRY");
-                if (!selectAo?.value) camposFilaFaltantes.push("A/O");
-                if (!selectPar?.value) camposFilaFaltantes.push("PAR");
-                if (!selectFf?.value) camposFilaFaltantes.push("FF");
-                if (!proveedor) camposFilaFaltantes.push("concepto");
-                if (!importeRaw) camposFilaFaltantes.push("importe");
-                if (camposFilaFaltantes.length > 0) {
-                    mostrarMensajeValidacion(`Te falta completar en una fila: ${camposFilaFaltantes.join(", ")}.`);
-                    return;
-                }
-
-                const importe = parseImporte(importeRaw);
-                if (isNaN(importe) || importe <= 0) {
-                    alert("El importe de una fila es inválido.");
-                    return;
-                }
-
-                const ejercicio = new Date(fecha).getFullYear();
-                const params = new URLSearchParams({
-                    actividad_id: selectAo.value,
-                    partida_id:   selectPar.value,
-                    fuente_id:    selectFf.value,
-                    ejercicio:    ejercicio,
-                });
-
-                try {
-                    const resp = await fetch(`/api/buscar-linea/?${params.toString()}`);
-                    const data = await resp.json();
-
-                    if (!resp.ok) {
-                        alert(`Error en una fila: ${data.error || "línea no encontrada para la fuente seleccionada"}`);
-                        return;
-                    }
-
-                    const saldoDisponible = parseFloat(data.saldo_actual);
-                    if (importe > saldoDisponible) {
-                        alert(
-                            `Saldo insuficiente en la fuente seleccionada.\n` +
-                            `Disponible: $${saldoDisponible.toLocaleString("es-AR", {minimumFractionDigits: 2})}\n` +
-                            `Requerido: $${importe.toLocaleString("es-AR", {minimumFractionDigits: 2})}`
-                        );
-                        return;
-                    }
-                } catch (err) {
-                    console.error("Error verificando línea presupuestaria:", err);
-                    alert("Error de red verificando la línea presupuestaria.");
-                    return;
-                }
-
-                detalles.push({
-                    programa_id:        selectPrg.value,
-                    proyecto_id:        selectPry.value,
-                    actividad_id:       selectAo.value,
-                    partida_id:         selectPar.value,
-                    fuente_id:          selectFf.value,
-                    proveedor_concepto: proveedor,
-                    importe:            importe,
-                });
-            }
-
-            if (detalles.length === 0) {
-                mostrarMensajeValidacion("Te falta completar al menos una fila con los datos obligatorios.");
-                return;
-            }
-
-            const payload = {
-                fecha:          fecha,
-                nro_expediente: nroExpediente,
-                asiento_nro:    asientoManual,
-                origen:         "MANUAL",
-                observacion:    "",
-                detalles:       detalles,
-            };
-
-            const resp = await fetch("/api/imputacion/crear/", {
-                method:  "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "X-CSRFToken":  csrftoken,
-                },
-                body: JSON.stringify(payload),
-            });
-
-            const data = await resp.json();
-
-            if (resp.ok) {
-                mostrarMensajeExito(
-                    `Imputación guardada correctamente.\n` +
-                    `Asiento N°: ${data.asiento_nro}. ` +
-                    `Total: $${parseFloat(data.importe_total).toLocaleString("es-AR", {minimumFractionDigits: 2, maximumFractionDigits: 2})}`
-                );
-                document.getElementById("input-expediente").value = "";
-                if (asientoInput) asientoInput.value = "";
-                document.querySelectorAll("#filas-body tr:not(:first-child)").forEach(f => f.remove());
-                document.querySelectorAll("#filas-body tr:first-child select, #filas-body tr:first-child input, #filas-body tr:first-child textarea")
-                    .forEach(el => { el.value = ""; });
-                calcularTotal();
-                actualizarPanelSaldos();
-            } else {
-                alert("Error al guardar: " + (data.error || "revisá los datos."));
-            }
-
-        } catch (err) {
-            console.error("Error guardando imputación:", err);
-            alert("Error de red al guardar la imputación.");
-        } finally {
-            guardando = false;
-            guardarBtn.disabled    = false;
-            guardarBtn.textContent = "Guardar imputación";
-        }
-    }
+    // (Se eliminó guardarImputacion(): código sin uso, el botón dispara pedirCompletar.)
 
     // ═══════════════════════════════════════════════════════════════
     //  GUARDADO AUTOMÁTICO (borrador "Revisar") + GUARDAR COMO COMPLETADO
@@ -868,6 +850,7 @@ document.addEventListener("DOMContentLoaded", function () {
             mostrarMensajeExito(`Imputación guardada como completada (estado Listo). Asiento N° ${data.asiento_nro}. Total: $ ${total}`);
             setEstadoAutosave("");
             bloquearFormularioCompletado();
+            pasarAModoReal();   // de simulación a saldo real, sin volver a descontar
         } catch (err) {
             console.error(err);
             modalCompletar.close();
@@ -964,6 +947,7 @@ document.addEventListener("DOMContentLoaded", function () {
             await Promise.all(detalles.map((det, i) => (filas[i] ? poblarFilaDesdeBorrador(filas[i], det) : null)));
 
             calcularTotal();
+            actualizarPanelSaldos();
             setEstadoAutosave("guardado");
         } catch (err) {
             console.error(err);
@@ -1098,7 +1082,7 @@ document.addEventListener("DOMContentLoaded", function () {
                             actualizarCodigoVisible(selectAo);
 
                             // Resolver líneas / Fuentes de Financiamiento
-                            const ejercicio = new Date(IMPUTACION.fecha).getFullYear();
+                            const ejercicio = anioDeFecha(IMPUTACION.fecha);
                             const params = new URLSearchParams({
                                 programa_id:  det.programa_id,
                                 proyecto_id:  det.proyecto_id,

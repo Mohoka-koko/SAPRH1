@@ -2685,6 +2685,33 @@ def api_saldo_linea(request):
     except LineaPresupuestaria.DoesNotExist:
         return JsonResponse({'error': 'Línea no encontrada'}, status=404)
 
+
+# ==========================================
+#  API — SALDOS DE VARIAS LÍNEAS (SOLO LECTURA)
+#  Alimenta el panel «Saldos disponibles» del formulario de Imputación.
+#  No escribe nada: devuelve el saldo_actual real de cada línea pedida. La simulación
+#  del borrador (saldo real − importes del formulario) se calcula en el navegador.
+# ==========================================
+@rol_requerido('admin', 'personal_administrativo')
+def api_saldos_lineas(request):
+    ids = []
+    for parte in request.GET.get('ids', '').split(','):
+        parte = parte.strip()
+        if parte.isdigit() and int(parte) not in ids:
+            ids.append(int(parte))
+    ids = ids[:200]
+    if not ids:
+        return JsonResponse({'error': 'Faltan ids de línea'}, status=400)
+
+    saldos = {
+        str(l_id): str(saldo)
+        for l_id, saldo in LineaPresupuestaria.objects
+            .filter(id__in=ids)
+            .values_list('id', 'saldo_actual')
+    }
+    return JsonResponse({'saldos': saldos})
+
+
 # ==========================================
 #  API — CREAR IMPUTACIÓN
 # ==========================================
