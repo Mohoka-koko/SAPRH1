@@ -32,6 +32,41 @@ from decimal import Decimal, InvalidOperation
 from datetime import date, timedelta
 from datetime import datetime as _dt
 import logging
+from functools import wraps
+from dashboards.models import AutorizacionSaldoNegativo
+
+# ── Unicidad del N° de asiento por ejercicio (año de la fecha) ───────────────
+# Regla: no puede haber dos imputaciones del mismo año con el mismo número de
+# asiento (manual o automático; se compara el valor numérico: '5' == '0005').
+# Los borradores y las anuladas también reservan su número. La base lo garantiza
+# con el índice único 'imputacion_asiento_unico_ejercicio' (ver models.py).
+UNIQUE_ASIENTO_NAME  = 'imputacion_asiento_unico_ejercicio'
+MSG_ASIENTO_DUPLICADO = (
+    'El Número de Asiento ingresado ya se encuentra registrado. '
+    'Por favor, verifique el número e intente nuevamente.'
+)
+
+
+def _es_error_asiento_duplicado(exc):
+    return UNIQUE_ASIENTO_NAME in str(exc)
+
+
+def _respuesta_asiento_duplicado():
+    return JsonResponse({'error': MSG_ASIENTO_DUPLICADO, 'asiento_duplicado': True}, status=400)
+
+
+def _captura_asiento_duplicado(view):
+    """Si dos usuarios guardan el mismo número a la vez, la base rechaza al
+    segundo (IntegrityError). Se traduce al mismo mensaje claro del chequeo previo."""
+    @wraps(view)
+    def wrapper(request, *args, **kwargs):
+        try:
+            return view(request, *args, **kwargs)
+        except IntegrityError as exc:
+            if _es_error_asiento_duplicado(exc):
+                return _respuesta_asiento_duplicado()
+            raise
+    return wrapper
 
 Usuario = get_user_model()
 
@@ -180,11 +215,69 @@ def imputacion(request):
 @rol_requerido('admin')
 def admin_usuarios(request):
     todos = Usuario.objects.exclude(id=request.user.id).order_by('is_active', 'nombre')
+    # Autorizaciones de imputar en negativo VIGENTES (las vencidas no cuentan).
+    # A cada usuario se le agrega saldo_negativo_restante (segundos; 0 = sin permiso).
+    ahora = timezone.now()
+    vigentes = {
+        a.usuario_id: max(0, int((a.vence_en - ahora).total_seconds()))
+        for a in AutorizacionSaldoNegativo.vigentes()
+    }
+    for u in todos:
+        u.saldo_negativo_restante = vigentes.get(u.id, 0)
+    ids_saldo_negativo = [i for i, seg in vigentes.items() if seg > 0]
     context = {
         'usuario': request.user,
         'usuarios': todos,
+        'ids_saldo_negativo': ids_saldo_negativo,
+        'saldo_negativo_minutos': AutorizacionSaldoNegativo.DURACION_MINUTOS,
     }
     return render(request, 'dashboards/admin/usuarios.html', context)
+
+
+# ==========================================
+#  API — CONCEDER / QUITAR PERMISO "IMPUTAR EN NEGATIVO"
+#  Solo Administrador, y solo sobre usuarios de Personal administrativo.
+#  Body JSON: {"permitir": true|false}
+# ==========================================
+@rol_requerido('admin')
+@require_POST
+def api_usuario_permiso_saldo_negativo(request, usuario_id):
+    try:
+        body = json.loads(request.body) if request.body else {}
+    except json.JSONDecodeError:
+        return JsonResponse({'error': 'JSON inválido'}, status=400)
+
+    permitir = body.get('permitir')
+    if not isinstance(permitir, bool):
+        return JsonResponse({'error': "Falta 'permitir' (true o false)"}, status=400)
+
+    try:
+        objetivo = Usuario.objects.get(id=usuario_id)
+    except Usuario.DoesNotExist:
+        return JsonResponse({'error': 'Usuario no encontrado'}, status=404)
+
+    if objetivo.rol != 'personal_administrativo':
+        return JsonResponse(
+            {'error': 'El permiso solo se administra para usuarios de Personal administrativo '
+                      '(el Administrador ya tiene esta autorización por su rol).'},
+            status=400,
+        )
+
+    if permitir:
+        AutorizacionSaldoNegativo.conceder(objetivo, request.user)
+        restante = AutorizacionSaldoNegativo.segundos_restantes(objetivo.id)
+    else:
+        AutorizacionSaldoNegativo.objects.filter(usuario=objetivo).delete()
+        restante = 0
+
+    logging.getLogger(__name__).info(
+        'Autorización imputar_saldo_negativo %s a usuario id=%s por admin id=%s (restante=%ss)',
+        'CONCEDIDA' if permitir else 'REVOCADA', objetivo.id, request.user.id, restante,
+    )
+    return JsonResponse({'ok': True, 'usuario_id': objetivo.id,
+                         'nombre': objetivo.nombre, 'permitido': permitir,
+                         'restante_segundos': restante,
+                         'duracion_minutos': AutorizacionSaldoNegativo.DURACION_MINUTOS})
 
 @rol_requerido('admin', 'personal_administrativo')
 def admin_configuracion(request):
@@ -2597,6 +2690,7 @@ def api_saldo_linea(request):
 # ==========================================
 @rol_requerido('admin', 'personal_administrativo')
 @require_POST
+@_captura_asiento_duplicado
 def api_crear_imputacion(request):
     try:
         body = json.loads(request.body)
@@ -2621,25 +2715,22 @@ def api_crear_imputacion(request):
     except ValueError:
         return JsonResponse({'error': 'Fecha inválida'}, status=400)
 
+    # ── Asiento: lo ingresa el usuario (ya no se genera automáticamente) ──
+    asiento_nro, error_asiento = _validar_asiento_manual(body.get('asiento_nro'))
+    if error_asiento:
+        return JsonResponse({'error': error_asiento}, status=400)
+    if not asiento_nro:
+        return JsonResponse({'error': 'El número de asiento es obligatorio'}, status=400)
+    if _asiento_en_uso(asiento_nro, fecha_obj.year):
+        return _respuesta_asiento_duplicado()
+
     try:
         with transaction.atomic():
 
-            # ── Asiento automático ────────────────────────────────────────
-            from django.db.models import Max
-            ultimo = Imputacion.objects.filter(
-                fecha__year=fecha_obj.year
-            ).aggregate(Max('asiento_nro'))['asiento_nro__max']
-
-            if ultimo:
-                try:
-                    asiento_nro = str(int(ultimo) + 1).zfill(4)
-                except ValueError:
-                    asiento_nro = '0001'
-            else:
-                asiento_nro = '0001'
-
             # ── Resolver líneas y validar saldo por detalle ───────────────
             detalles_expandidos = []  # lista final con linea_id e importe real
+            autorizado_negativo = puede_imputar_saldo_negativo(request.user)
+            acumulado_por_linea = {}  # varias filas sobre la misma línea se suman
 
             for d in detalles:
                 programa_id  = d.get('programa_id')
@@ -2676,13 +2767,17 @@ def api_crear_imputacion(request):
                         status=404
                     )
 
-                if importe_fila > linea.saldo_actual:
+                acumulado_por_linea[linea.id] = (
+                    acumulado_por_linea.get(linea.id, Decimal('0')) + importe_fila
+                )
+                if acumulado_por_linea[linea.id] > linea.saldo_actual and not autorizado_negativo:
                     return JsonResponse(
                         {
                             'error': (
                                 f'Saldo insuficiente en la fuente seleccionada. '
                                 f'Disponible: {linea.saldo_actual}, '
-                                f'requerido: {importe_fila}'
+                                f'requerido: {acumulado_por_linea[linea.id]}. '
+                                f'{MSG_SALDO_NEGATIVO_SIN_PERMISO}'
                             )
                         },
                         status=400
@@ -2792,11 +2887,20 @@ def api_resolver_lineas(request):
 
     saldo_total = sum(l.saldo_actual for l in lineas)
 
+    # Sin saldo: por defecto se rechaza (comportamiento de siempre). Solo se listan las
+    # líneas si el formulario de imputación lo pide explícitamente (incluir_sin_saldo=1) y:
+    #   - restaurar=1: reconstruye una imputación YA guardada (modo ver / retomar), donde
+    #     la línea pudo quedar sin saldo justamente por esa imputación; o
+    #   - el usuario está autorizado a imputar en negativo (Administrador, o Personal
+    #     administrativo con el permiso). El control real sigue estando al confirmar.
     if saldo_total <= 0:
-        return JsonResponse(
-            {'error': 'Sin saldo disponible en ninguna línea para esa combinación'},
-            status=400
-        )
+        pide_sin_saldo = request.GET.get('incluir_sin_saldo') == '1'
+        restaurando    = request.GET.get('restaurar') == '1'
+        if not (pide_sin_saldo and (restaurando or puede_imputar_saldo_negativo(request.user))):
+            return JsonResponse(
+                {'error': 'Sin saldo disponible en ninguna línea para esa combinación'},
+                status=400
+            )
 
     resultado = []
     for linea in lineas:
@@ -2858,6 +2962,84 @@ def puede_editar_imputacion(user, imputacion):
 def puede_eliminar_imputacion(user, imputacion):
     """Mismo criterio que editar: creador o cualquiera de los dos roles admin."""
     return puede_editar_imputacion(user, imputacion)
+
+
+# ── Imputar sobre líneas sin saldo (saldo resultante negativo) ───────────────
+# Administrador: autorizado por su rol, sin permiso adicional.
+# Personal administrativo: solo si un Administrador le concedió el permiso de
+# autorización TEMPORAL (AutorizacionSaldoNegativo, vence a los 10 minutos).
+# Cualquier otro rol: nunca.
+PERM_SALDO_NEGATIVO_APP     = 'dashboards'
+PERM_SALDO_NEGATIVO_CODENAME = 'imputar_saldo_negativo'
+PERM_SALDO_NEGATIVO         = f'{PERM_SALDO_NEGATIVO_APP}.{PERM_SALDO_NEGATIVO_CODENAME}'
+MSG_SALDO_NEGATIVO_SIN_PERMISO = (
+    'Esta imputación dejaría la línea con saldo negativo. Necesitás la autorización '
+    'de un Administrador para imputar sobre líneas sin saldo suficiente.'
+)
+
+
+def puede_imputar_saldo_negativo(user):
+    if not user or not user.is_authenticated or not user.is_active:
+        return False
+    rol = getattr(user, 'rol', None)
+    if rol == 'admin':
+        return True
+    if rol == 'personal_administrativo':
+        # Autorización temporal: vale solo hasta su vencimiento (10 min).
+        return AutorizacionSaldoNegativo.segundos_restantes(user.id) > 0
+    return False
+
+
+ASIENTO_MAX_DIGITOS = 9
+
+
+def _validar_asiento_manual(valor):
+    """Asiento ingresado a mano: solo dígitos (hasta ASIENTO_MAX_DIGITOS).
+    Devuelve (asiento, error). Vacío es válido acá ('' = todavía no cargado);
+    la obligatoriedad se exige recién al completar / crear."""
+    asiento = '' if valor is None else str(valor).strip()
+    if asiento == '':
+        return '', None
+    if not (asiento.isascii() and asiento.isdigit()) or len(asiento) > ASIENTO_MAX_DIGITOS:
+        return None, f'El número de asiento debe ser numérico (hasta {ASIENTO_MAX_DIGITOS} dígitos).'
+    return asiento, None
+
+
+def _asiento_en_uso(asiento_nro, anio, excluir_id=None):
+    """True si ya existe, en ese ejercicio, otra imputación (borrador, lista o
+    anulada) con ese número de asiento. Compara el valor numérico."""
+    from django.db.models import BigIntegerField
+    from django.db.models.functions import Cast
+    if not asiento_nro:
+        return False
+    qs = (
+        Imputacion.objects
+        .filter(fecha__year=anio, asiento_nro__regex=r'^[0-9]{1,%d}$' % ASIENTO_MAX_DIGITOS)
+        .annotate(asiento_num=Cast('asiento_nro', BigIntegerField()))
+        .filter(asiento_num=int(asiento_nro))
+    )
+    if excluir_id:
+        qs = qs.exclude(id=excluir_id)
+    return qs.exists()
+
+
+def _siguiente_asiento_automatico(anio):
+    """Próximo asiento para las imputaciones AUTOMÁTICAS (OP Personal).
+    Toma el mayor asiento NUMÉRICO del ejercicio entre TODAS las imputaciones
+    (manuales y automáticas, borradores, listas y anuladas) y suma 1, así no repite
+    uno ya usado ni reservado. La comparación es numérica (no de texto)."""
+    from django.db.models import Max, BigIntegerField
+    from django.db.models.functions import Cast
+    ultimo = (
+        Imputacion.objects
+        .filter(
+            fecha__year=anio,
+            asiento_nro__regex=r'^[0-9]{1,%d}$' % ASIENTO_MAX_DIGITOS,
+        )
+        .annotate(asiento_num=Cast('asiento_nro', BigIntegerField()))
+        .aggregate(m=Max('asiento_num'))['m']
+    )
+    return str((ultimo or 0) + 1).zfill(4)
 
 
 def _a_int(v):
@@ -2930,7 +3112,7 @@ def _crear_filas_borrador(imputacion, filas):
         )
 
 
-def _cambios_borrador(imputacion, fecha_obj, expediente, observacion, filas):
+def _cambios_borrador(imputacion, fecha_obj, expediente, observacion, filas, asiento_nro=None):
     """Devuelve qué partes cambiaron de verdad ([] = guardado sin cambios reales)."""
     cambios = []
     if imputacion.fecha != fecha_obj:
@@ -2939,6 +3121,8 @@ def _cambios_borrador(imputacion, fecha_obj, expediente, observacion, filas):
         cambios.append('expediente')
     if (imputacion.observacion or '') != observacion:
         cambios.append('observación')
+    if asiento_nro is not None and (imputacion.asiento_nro or '') != asiento_nro:
+        cambios.append('asiento')
     if _filas_guardadas(imputacion) != filas:
         cambios.append('filas')
     return cambios
@@ -3006,6 +3190,7 @@ def _respuesta_conflicto_imputacion(imputacion, version_cliente):
 # ==========================================
 @rol_requerido('admin', 'personal_administrativo')
 @require_POST
+@_captura_asiento_duplicado
 def api_imputacion_borrador_crear(request):
     try:
         body = json.loads(request.body)
@@ -3022,10 +3207,16 @@ def api_imputacion_borrador_crear(request):
     except ValueError:
         fecha_obj = date.today()
 
+    asiento_nro, error_asiento = _validar_asiento_manual(body.get('asiento_nro'))
+    if error_asiento:
+        return JsonResponse({'error': error_asiento}, status=400)
+    if _asiento_en_uso(asiento_nro, fecha_obj.year):
+        return _respuesta_asiento_duplicado()
+
     with transaction.atomic():
         imputacion = Imputacion.objects.create(
             nro_expediente    = nro_expediente or 'BORRADOR',
-            asiento_nro       = '',
+            asiento_nro       = asiento_nro,
             fecha             = fecha_obj,
             origen            = 'MANUAL',
             observacion       = observacion,
@@ -3053,6 +3244,7 @@ def api_imputacion_borrador_crear(request):
 # ==========================================
 @rol_requerido('admin', 'personal_administrativo')
 @require_POST
+@_captura_asiento_duplicado
 def api_imputacion_borrador_actualizar(request, imputacion_id):
     try:
         body = json.loads(request.body)
@@ -3086,8 +3278,20 @@ def api_imputacion_borrador_actualizar(request, imputacion_id):
         except ValueError:
             fecha_obj = imputacion.fecha
 
+        # Asiento manual: si el cliente no lo envía, se conserva el guardado
+        if 'asiento_nro' in body:
+            asiento_nro, error_asiento = _validar_asiento_manual(body.get('asiento_nro'))
+            if error_asiento:
+                return JsonResponse({'error': error_asiento}, status=400)
+        else:
+            asiento_nro = imputacion.asiento_nro or ''
+
+        # El número debe estar libre en el ejercicio de la fecha (excluye este mismo borrador)
+        if _asiento_en_uso(asiento_nro, fecha_obj.year, excluir_id=imputacion.id):
+            return _respuesta_asiento_duplicado()
+
         filas   = _normalizar_filas(detalles)
-        cambios = _cambios_borrador(imputacion, fecha_obj, nro_expediente, observacion, filas)
+        cambios = _cambios_borrador(imputacion, fecha_obj, nro_expediente, observacion, filas, asiento_nro)
 
         # Guardado sin cambios reales: no se escribe nada (ni editor, ni versión, ni auditoría)
         if not cambios:
@@ -3096,6 +3300,7 @@ def api_imputacion_borrador_actualizar(request, imputacion_id):
         imputacion.fecha                = fecha_obj
         imputacion.nro_expediente       = nro_expediente
         imputacion.observacion          = observacion
+        imputacion.asiento_nro          = asiento_nro
         imputacion.usuario_modificacion = request.user
         imputacion.version             += 1
         imputacion.save()
@@ -3118,8 +3323,6 @@ def api_imputacion_borrador_actualizar(request, imputacion_id):
 @rol_requerido('admin', 'personal_administrativo')
 @require_POST
 def api_imputacion_completar(request, imputacion_id):
-    from django.db.models import Max
-
     try:
         body = json.loads(request.body) if request.body else {}
     except json.JSONDecodeError:
@@ -3169,33 +3372,37 @@ def api_imputacion_completar(request, imputacion_id):
             if not imputacion.fecha:
                 return JsonResponse({'error': 'La fecha es obligatoria'}, status=400)
 
-            # Recalcular asiento definitivo (lógica sin cambios)
-            ultimo = Imputacion.objects.filter(
-                fecha__year=imputacion.fecha.year,
-                estado_formulario='LISTO',
-            ).exclude(id=imputacion.id).aggregate(Max('asiento_nro'))['asiento_nro__max']
-            try:
-                asiento_nro = str(int(ultimo) + 1).zfill(4) if ultimo else '0001'
-            except (ValueError, TypeError):
-                asiento_nro = '0001'
+            # Asiento: lo cargó el usuario en el borrador. Obligatorio y numérico.
+            # No se genera ni se modifica acá.
+            asiento_nro, error_asiento = _validar_asiento_manual(imputacion.asiento_nro)
+            if error_asiento:
+                return JsonResponse({'error': error_asiento}, status=400)
+            if not asiento_nro:
+                return JsonResponse({'error': 'El número de asiento es obligatorio'}, status=400)
+            if _asiento_en_uso(asiento_nro, imputacion.fecha.year, excluir_id=imputacion.id):
+                return _respuesta_asiento_duplicado()
 
-            imputacion.asiento_nro       = asiento_nro
             imputacion.estado_formulario = 'LISTO'
             imputacion.usuario_modificacion = request.user   # quien confirma = último editor
             imputacion.version          += 1
             imputacion.save()
 
             importe_total = Decimal('0')
+            autorizado_negativo = puede_imputar_saldo_negativo(request.user)
 
             for b in borradores:
+                # La línea se relee (con bloqueo) en cada fila: el trigger ya descontó
+                # las filas anteriores, así que filas repetidas sobre una misma línea
+                # se validan de forma acumulada.
                 linea = LineaPresupuestaria.objects.select_for_update().get(
                     id=b.linea_presupuestaria_id
                 )
 
-                if b.importe > linea.saldo_actual:
+                if b.importe > linea.saldo_actual and not autorizado_negativo:
                     raise ValueError(
                         f'Saldo insuficiente en línea {linea.id}. '
-                        f'Disponible: ${linea.saldo_actual}, requerido: ${b.importe}'
+                        f'Disponible: ${linea.saldo_actual}, requerido: ${b.importe}. '
+                        f'{MSG_SALDO_NEGATIVO_SIN_PERMISO}'
                     )
 
                 # Crear ImputacionDetalle real (trigger descuenta saldo_actual)
@@ -3218,6 +3425,10 @@ def api_imputacion_completar(request, imputacion_id):
 
     except ValueError as e:
         return JsonResponse({'error': str(e)}, status=400)
+    except IntegrityError as e:
+        if _es_error_asiento_duplicado(e):
+            return _respuesta_asiento_duplicado()
+        return JsonResponse({'error': str(e)}, status=500)
     except Exception as e:
         return JsonResponse({'error': str(e)}, status=500)
 
@@ -3278,6 +3489,7 @@ def api_imputacion_borrador_obtener(request, imputacion_id):
         'imputacion_id':   imputacion.id,
         'fecha':           imputacion.fecha.strftime('%Y-%m-%d'),
         'nro_expediente':  imputacion.nro_expediente if imputacion.nro_expediente != 'BORRADOR' else '',
+        'asiento_nro':     imputacion.asiento_nro or '',
         'observacion':     imputacion.observacion,
         'estado_formulario': imputacion.estado_formulario,
         'version':         imputacion.version,
@@ -3725,20 +3937,9 @@ def api_proximo_asiento(request):
     except ValueError:
         return JsonResponse({'error': 'Ejercicio inválido'}, status=400)
 
-    from django.db.models import Max
-    ultimo = Imputacion.objects.filter(
-        fecha__year=ejercicio
-    ).aggregate(Max('asiento_nro'))['asiento_nro__max']
-
-    if ultimo:
-        try:
-            proximo = str(int(ultimo) + 1).zfill(4)
-        except ValueError:
-            proximo = '0001'
-    else:
-        proximo = '0001'
-
-    return JsonResponse({'proximo_asiento': proximo})
+    # Solo informativo para las imputaciones AUTOMÁTICAS (OP Personal): la
+    # imputación manual ya no usa este valor. Misma regla que al confirmar la OP.
+    return JsonResponse({'proximo_asiento': _siguiente_asiento_automatico(ejercicio)})
 
 # ==========================================
 #  LISTA DE IMPUTACIONES
@@ -5178,12 +5379,13 @@ def api_historial_registros(request):
 
     return JsonResponse({'registros': registros})
 
+@rol_requerido('admin', 'personal_administrativo')
 def ejerciciosanteriores_prueba(request):
     return render(
         request,
-        'dashboards/admin/ejerciciosanteriores.html'
+        'dashboards/admin/ejerciciosanteriores.html',
+        {'usuario': request.user}
     )
-    import json
 
 from django.http import JsonResponse
 from django.views.decorators.http import require_POST
@@ -5874,26 +6076,31 @@ def api_op_personal_completar(request, opp_id):
             with connection.cursor() as cur:
                 cur.execute('SELECT pg_advisory_xact_lock(%s, %s)', [OPP_LOCK_ASIENTO, opp.fecha.year])
 
-            ultimo = Imputacion.objects.filter(
-                fecha__year=opp.fecha.year,
-                estado_formulario='LISTO',
-            ).aggregate(Max('asiento_nro'))['asiento_nro__max']
-            try:
-                asiento_nro = str(int(ultimo) + 1).zfill(4) if ultimo else '0001'
-            except (ValueError, TypeError):
-                asiento_nro = '0001'
-
             # ── Imputación automática ─────────────────────────────────────
-            imputacion = Imputacion.objects.create(
-                nro_expediente       = opp.nro_expediente,
-                asiento_nro          = asiento_nro,
-                fecha                = opp.fecha,
-                origen               = 'AUTOMATICA',
-                observacion          = f'Generada automáticamente por OP Personal {opp.nro_orden_pago}',
-                usuario              = request.user,
-                usuario_modificacion = request.user,
-                estado_formulario    = 'LISTO',
-            )
+            # El asiento sale del máximo del ejercicio (incluye borradores manuales).
+            # Si un usuario toma ese número justo antes de insertar, el índice único lo
+            # rechaza y se recalcula (savepoint por intento; el resto de la OP no se pierde).
+            imputacion = None
+            for _intento in range(5):
+                asiento_nro = _siguiente_asiento_automatico(opp.fecha.year)
+                try:
+                    with transaction.atomic():
+                        imputacion = Imputacion.objects.create(
+                            nro_expediente       = opp.nro_expediente,
+                            asiento_nro          = asiento_nro,
+                            fecha                = opp.fecha,
+                            origen               = 'AUTOMATICA',
+                            observacion          = f'Generada automáticamente por OP Personal {opp.nro_orden_pago}',
+                            usuario              = request.user,
+                            usuario_modificacion = request.user,
+                            estado_formulario    = 'LISTO',
+                        )
+                    break
+                except IntegrityError as exc:
+                    if not _es_error_asiento_duplicado(exc):
+                        raise
+            if imputacion is None:
+                raise _RefuerzoError('No se pudo asignar un número de asiento libre. Intentá nuevamente.')
 
             # ── Detalles de imputación (el trigger descuenta saldo y registra el movimiento
             #    IMPUTACION) y partidas reales de la OP Personal ────────────────────────

@@ -2,8 +2,10 @@
 import django
 from django.conf import settings
 from django.db import models
+from django.db.models.functions import Cast, ExtractYear
 from django.db.models import Q
 from django.utils import timezone
+from datetime import timedelta
 from accounts.models import UsuarioPersonalizado
 from django.core.validators import RegexValidator
 
@@ -253,6 +255,20 @@ class Imputacion(ControlModificacion):
         db_table     = 'imputacion'
         ordering     = ['-fecha']
         verbose_name = 'Imputación'
+        permissions  = [
+            ('imputar_saldo_negativo',
+             'Puede imputar sobre líneas sin saldo (dejarlas en negativo)'),
+        ]
+        constraints  = [
+            # N° de asiento único por ejercicio (año de la fecha), comparando el VALOR
+            # numérico ('5' == '0005'). Ignora los vacíos (borradores sin asiento).
+            models.UniqueConstraint(
+                Cast('asiento_nro', models.BigIntegerField()),
+                ExtractYear('fecha'),
+                condition=models.Q(asiento_nro__regex=r'^[0-9]{1,9}$'),
+                name='imputacion_asiento_unico_ejercicio',
+            ),
+        ]
 
     def __str__(self):
         return f'Imputación {self.nro_expediente} - {self.fecha}'
@@ -1018,3 +1034,52 @@ class Notificacion(models.Model):
 
     def __str__(self):
         return f"{self.titulo} — {self.destinatario}"
+
+
+# ── Autorización temporal para imputar sobre líneas sin saldo ───────────────
+class AutorizacionSaldoNegativo(models.Model):
+    """
+    Autorización que un Administrador concede a un usuario de Personal
+    administrativo para imputar en negativo. Vence sola a los
+    DURACION_MINUTOS: pasado ese tiempo deja de valer aunque el Administrador
+    se olvide de quitarla. Un registro por usuario.
+    """
+    DURACION_MINUTOS = 10
+
+    usuario        = models.OneToOneField(
+        UsuarioPersonalizado, on_delete=models.CASCADE,
+        related_name='autorizacion_saldo_negativo')
+    otorgado_por   = models.ForeignKey(
+        UsuarioPersonalizado, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='+')
+    fecha_otorgado = models.DateTimeField()
+    vence_en       = models.DateTimeField()
+
+    class Meta:
+        db_table     = 'autorizacion_saldo_negativo'
+        verbose_name = 'Autorización de saldo negativo'
+
+    @classmethod
+    def conceder(cls, usuario, otorgado_por):
+        ahora = timezone.now()
+        obj, _ = cls.objects.update_or_create(
+            usuario=usuario,
+            defaults={
+                'otorgado_por': otorgado_por,
+                'fecha_otorgado': ahora,
+                'vence_en': ahora + timedelta(minutes=cls.DURACION_MINUTOS),
+            },
+        )
+        return obj
+
+    @classmethod
+    def vigentes(cls):
+        return cls.objects.filter(vence_en__gt=timezone.now())
+
+    @classmethod
+    def segundos_restantes(cls, usuario_id):
+        """Segundos que le quedan a la autorización (0 si no tiene o ya venció)."""
+        vence = cls.objects.filter(usuario_id=usuario_id).values_list('vence_en', flat=True).first()
+        if not vence:
+            return 0
+        return max(0, int((vence - timezone.now()).total_seconds()))

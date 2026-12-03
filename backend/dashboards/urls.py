@@ -44,6 +44,7 @@ urlpatterns = [
     path('admin-dashboard/crear-usuario/', views.crear_usuario, name='crear_usuario'),
     path('admin-dashboard/usuarios-baja/<int:usuario_id>/', views.dar_baja_usuario, name='dar_baja_usuario'),
     path('admin-dashboard/usuarios-reactivar/<int:usuario_id>/', views.reactivar_usuario, name='reactivar_usuario'),
+    path('api/usuarios/<int:usuario_id>/permiso-saldo-negativo/', views.api_usuario_permiso_saldo_negativo, name='api_usuario_permiso_saldo_negativo'),
 
 
     # ── APIs: líneas presupuestarias ───────────────────────────────────────

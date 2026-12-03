@@ -85,6 +85,7 @@ document.addEventListener("DOMContentLoaded", function () {
             const selectFf = cods[6];
     
             let saldoHtml = "-----";
+            let saldoNegativo = false;
     
             if (selectFf && selectFf.value) {
                 const opcionSeleccionada = selectFf.options[selectFf.selectedIndex];
@@ -94,6 +95,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     const saldo = parseFloat(saldoRaw);
                     if (!isNaN(saldo)) {
                         saldoHtml = `$ ${saldo.toLocaleString("es-AR", {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
+                        saldoNegativo = saldo < 0;
                     }
                 }
             }
@@ -103,7 +105,7 @@ document.addEventListener("DOMContentLoaded", function () {
             filasHtml += `
                 <tr>
                     <td>${numeroFila}</td>
-                    <td class="${claseSaldo}">${saldoHtml}</td>
+                    <td class="${claseSaldo}"${saldoNegativo ? ' style="color:#c0392b;font-weight:600;"' : ""}>${saldoHtml}</td>
                 </tr>
             `;
         });
@@ -169,31 +171,16 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    const asientoPreview = document.getElementById("asiento-preview");
-
-    function actualizarAsientoPreview() {
-        if (!asientoPreview) return;
-        const ejercicio = fechaInput?.value
-            ? new Date(fechaInput.value).getFullYear()
-            : new Date().getFullYear();
-
-        fetch(`/api/proximo-asiento/?ejercicio=${ejercicio}`)
-            .then((r) => r.json())
-            .then((data) => {
-                asientoPreview.textContent = data.proximo_asiento || "----";
-            })
-            .catch((err) => {
-                console.error("Error obteniendo próximo asiento:", err);
-                asientoPreview.textContent = "----";
-            });
+    // N° de asiento: lo ingresa el usuario (vacío al crear, solo dígitos).
+    const asientoInput = document.getElementById("input-asiento");
+    if (asientoInput) {
+        asientoInput.addEventListener("input", () => {
+            const limpio = asientoInput.value.replace(/\D/g, "");
+            if (limpio !== asientoInput.value) asientoInput.value = limpio;
+        });
     }
 
     establecerFechaActual();
-    actualizarAsientoPreview();
-
-    if (fechaInput) {
-        fechaInput.addEventListener("change", actualizarAsientoPreview);
-    }
 
     function agregarNuevaFila() {
         if (!filaBase || !filasBody) return;
@@ -248,22 +235,6 @@ document.addEventListener("DOMContentLoaded", function () {
             contabilizadoSelect.addEventListener("change", actualizarContabilizado);
         }
         actualizarContabilizado();
-    }
-
-    function obtenerIniciales(nombreCompleto) {
-        if (!nombreCompleto) return "";
-        const partes = nombreCompleto.trim().split(/\s+/).filter(Boolean);
-        if (partes.length === 0) return "";
-        if (partes.length === 1) {
-            return partes[0].slice(0, 2).toUpperCase();
-        }
-        return (partes[0][0] + partes[partes.length - 1][0]).toUpperCase();
-    }
-
-    const inicialesUsuario = document.getElementById("iniciales-usuario");
-    if (inicialesUsuario) {
-        const nombreUsuario = inicialesUsuario.dataset.userName || inicialesUsuario.textContent.trim();
-        inicialesUsuario.textContent = obtenerIniciales(nombreUsuario);
     }
 
     function getCookie(name) {
@@ -444,6 +415,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 actividad_id: selectAo.value,
                 partida_id:   selectPar.value,
                 ejercicio:    ejercicio,
+                incluir_sin_saldo: "1",   // el backend solo lo acepta si el usuario está autorizado
             });
         
             try {
@@ -519,6 +491,8 @@ document.addEventListener("DOMContentLoaded", function () {
             const camposEncabezadoFaltantes = [];
             if (!expedienteVariable) camposEncabezadoFaltantes.push("N° de expediente");
             if (!fecha) camposEncabezadoFaltantes.push("fecha");
+            const asientoManual = asientoInput?.value.trim() || "";
+            if (!asientoManual) camposEncabezadoFaltantes.push("N° de asiento");
             if (camposEncabezadoFaltantes.length > 0) {
                 mostrarMensajeValidacion(`Te falta completar: ${camposEncabezadoFaltantes.join(" y ")}.`);
                 return;
@@ -612,6 +586,7 @@ document.addEventListener("DOMContentLoaded", function () {
             const payload = {
                 fecha:          fecha,
                 nro_expediente: nroExpediente,
+                asiento_nro:    asientoManual,
                 origen:         "MANUAL",
                 observacion:    "",
                 detalles:       detalles,
@@ -635,6 +610,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     `Total: $${parseFloat(data.importe_total).toLocaleString("es-AR", {minimumFractionDigits: 2, maximumFractionDigits: 2})}`
                 );
                 document.getElementById("input-expediente").value = "";
+                if (asientoInput) asientoInput.value = "";
                 document.querySelectorAll("#filas-body tr:not(:first-child)").forEach(f => f.remove());
                 document.querySelectorAll("#filas-body tr:first-child select, #filas-body tr:first-child input, #filas-body tr:first-child textarea")
                     .forEach(el => { el.value = ""; });
@@ -737,6 +713,7 @@ document.addEventListener("DOMContentLoaded", function () {
         return {
             fecha:          fechaInput?.value || "",
             nro_expediente: expedienteVariable ? `${expedienteVariable}${SUFIJO_EXPEDIENTE}` : "",
+            asiento_nro:    asientoInput?.value.trim() || "",
             observacion:    "",
             detalles,
         };
@@ -768,6 +745,12 @@ document.addEventListener("DOMContentLoaded", function () {
             let data = {};
             try { data = await resp.json(); } catch (_) {}
             if (resp.status === 409 && data.conflicto) { manejarConflicto(data.error); return false; }
+            if (data.asiento_duplicado) {
+                // N° de asiento ya usado en el ejercicio: no se guarda hasta corregirlo
+                mostrarMensajeValidacion(data.error);
+                setEstadoAutosave("error", "N° de asiento repetido");
+                return false;
+            }
             if (!resp.ok) throw new Error(data.error || `Error ${resp.status}`);
 
             if (data.version != null) versionBorrador = data.version;
@@ -815,6 +798,7 @@ document.addEventListener("DOMContentLoaded", function () {
     function validarParaCompletar() {
         if (!document.getElementById("input-expediente")?.value.trim()) return "Te falta completar el N° de expediente.";
         if (!fechaInput?.value) return "Te falta completar la fecha.";
+        if (!asientoInput?.value.trim()) return "Te falta completar el N° de asiento.";
 
         const filas = document.querySelectorAll("#filas-body tr");
         let hayFilaCompleta = false;
@@ -882,8 +866,6 @@ document.addEventListener("DOMContentLoaded", function () {
 
             const total = parseFloat(data.importe_total).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
             mostrarMensajeExito(`Imputación guardada como completada (estado Listo). Asiento N° ${data.asiento_nro}. Total: $ ${total}`);
-            const preview = document.getElementById("asiento-preview");
-            if (preview) preview.textContent = data.asiento_nro;
             setEstadoAutosave("");
             bloquearFormularioCompletado();
         } catch (err) {
@@ -973,6 +955,7 @@ document.addEventListener("DOMContentLoaded", function () {
             const exp = data.nro_expediente || "";
             document.getElementById("input-expediente").value =
                 exp.endsWith(SUFIJO_EXPEDIENTE) ? exp.slice(0, -SUFIJO_EXPEDIENTE.length) : exp;
+            if (asientoInput) asientoInput.value = data.asiento_nro || "";
 
             const detalles = data.detalles || [];
             for (let i = 1; i < detalles.length; i++) agregarNuevaFila();
@@ -1006,7 +989,7 @@ document.addEventListener("DOMContentLoaded", function () {
             if (borrarFilaBtn) borrarFilaBtn.style.display = "none";
 
             // Deshabilitar cabecera
-            ["fecha-actual", "input-expediente", "contabilizado-select", "comp-fecha", "comp-contabilizado"].forEach(id => {
+            ["fecha-actual", "input-expediente", "input-asiento", "contabilizado-select", "comp-fecha", "comp-contabilizado"].forEach(id => {
                 const el = document.getElementById(id);
                 if (el) el.disabled = true;
             });
@@ -1039,6 +1022,7 @@ document.addEventListener("DOMContentLoaded", function () {
         const expedienteInput = document.getElementById("input-expediente");
 
         if (fechaInput) fechaInput.value = IMPUTACION.fecha || "";
+        if (asientoInput) asientoInput.value = IMPUTACION.asiento_nro || "";
         if (expedienteInput) {
             const sufijo = "-GDESDE-APRH#MAMA";
             expedienteInput.value = IMPUTACION.nro_expediente.endsWith(sufijo)
@@ -1121,6 +1105,8 @@ document.addEventListener("DOMContentLoaded", function () {
                                 actividad_id: det.actividad_id,
                                 partida_id:   det.partida_id,
                                 ejercicio:    ejercicio,
+                                incluir_sin_saldo: "1",
+                                restaurar:         "1",   // imputación ya guardada: listar aunque la línea esté en 0
                             });
 
                             const respRes = await fetch(`/api/resolver-lineas/?${params.toString()}`);

@@ -184,7 +184,7 @@
 
                 <tr>
                     <td colspan="8" class="asiento-foot-cell">
-                        <span class="asiento-label">Asiento N° <span id="asiento-preview">----</span></span>
+                        <span class="asiento-label">Asiento N° <input type="text" id="input-asiento" class="asiento-input" inputmode="numeric" pattern="[0-9]*" maxlength="9" autocomplete="off" style="width:9ch; text-align:center; font-weight:700;"></span>
                     </td>
                 </tr>
 
@@ -239,8 +239,7 @@
             </div>
         </div>
         <div class="compromiso-footer">
-            <span id="iniciales-usuario" data-user-name="{{ request.user.get_full_name|default:request.user.nombre|escape }}"></span>
-            <span class="pagina-fija">[ 171 ]</span>
+            <span class="pagina-fija" style="margin-left:auto;">[ 171 ]</span>
         </div>
     </div>
 

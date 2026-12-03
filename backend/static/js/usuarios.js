@@ -149,3 +149,85 @@ document.addEventListener('DOMContentLoaded', () => {
         }, 10000); // 10 segundos
     }
 });
+
+
+/* ===== PERMISO "IMPUTAR EN NEGATIVO" (solo Personal administrativo) =====
+   El Administrador autoriza o quita, por usuario, la posibilidad de imputar
+   sobre líneas sin saldo. La regla real se valida siempre en el backend. */
+function avisarPermiso(mensaje) {
+    const toast = document.getElementById('toast');
+    if (!toast) { alert(mensaje); return; }
+    toast.textContent = mensaje;
+    toast.style.display = 'block';
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => { toast.style.display = 'none'; }, 3500);
+}
+
+// Cuenta regresiva: la autorización vence sola (el backend es quien manda;
+// esto solo refleja el estado en pantalla). Se usa el tiempo RESTANTE que
+// informa el servidor, para no depender del reloj del navegador.
+function fijarVencimiento(chk, segundos) {
+    if (segundos > 0) chk.dataset.deadline = String(Date.now() + segundos * 1000);
+    else delete chk.dataset.deadline;
+}
+
+function refrescarPermiso(chk, avisarVencida) {
+    const texto = chk.parentElement.querySelector('.chk-saldo-negativo-texto');
+    if (!texto) return;
+    const deadline = Number(chk.dataset.deadline || 0);
+    if (chk.checked && deadline) {
+        const rest = Math.ceil((deadline - Date.now()) / 1000);
+        if (rest > 0) {
+            const mm = String(Math.floor(rest / 60)).padStart(2, '0');
+            const ss = String(rest % 60).padStart(2, '0');
+            texto.textContent = `Autorizado · vence en ${mm}:${ss}`;
+            return;
+        }
+        // Venció: se desmarca en pantalla (en el servidor ya dejó de valer)
+        chk.checked = false;
+        delete chk.dataset.deadline;
+        if (avisarVencida) avisarPermiso(`La autorización de ${chk.dataset.nombre} venció.`);
+    }
+    texto.textContent = chk.checked ? 'Autorizado' : 'No autorizado';
+}
+
+document.querySelectorAll('.chk-saldo-negativo').forEach((chk) => {
+    fijarVencimiento(chk, Number(chk.dataset.restante || 0));
+    refrescarPermiso(chk, false);
+
+    chk.addEventListener('change', async () => {
+        const permitir = chk.checked;
+        chk.disabled = true;
+        try {
+            const resp = await fetch(`/api/usuarios/${chk.dataset.id}/permiso-saldo-negativo/`, {
+                method: 'POST',
+                headers: {
+                    'X-CSRFToken': getCsrfToken(),
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ permitir }),
+            });
+            let data = {};
+            try { data = await resp.json(); } catch (_) {}
+            if (!resp.ok || !data.ok) throw new Error(data.error || `Error ${resp.status}`);
+
+            fijarVencimiento(chk, permitir ? Number(data.restante_segundos || 0) : 0);
+            refrescarPermiso(chk, false);
+            avisarPermiso(permitir
+                ? `${data.nombre} puede imputar en negativo durante ${data.duracion_minutos} minutos.`
+                : `Se quitó la autorización a ${data.nombre}.`);
+        } catch (err) {
+            chk.checked = !permitir;   // vuelve al estado anterior
+            refrescarPermiso(chk, false);
+            avisarPermiso(`No se pudo cambiar el permiso: ${err.message}`);
+        } finally {
+            chk.disabled = false;
+        }
+    });
+});
+
+setInterval(() => {
+    document.querySelectorAll('.chk-saldo-negativo').forEach((chk) => {
+        if (chk.checked && chk.dataset.deadline) refrescarPermiso(chk, true);
+    });
+}, 1000);

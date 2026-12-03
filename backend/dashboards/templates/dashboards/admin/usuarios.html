@@ -80,6 +80,7 @@
             <th>Usuario</th>
             <th>Correo</th>
             <th>Rol</th>
+            <th>Imputar en negativo</th>
             <th>Fecha de Alta</th>
             <th>Fecha de Baja</th>
             <th>Acción</th>
@@ -93,6 +94,27 @@
             <td data-label="Usuario">{{ u.nombre }}</td>
             <td data-label="Correo">{{ u.email }}</td>
             <td data-label="Rol">{{ u.get_rol_display }}</td>
+
+            <td data-label="Imputar en negativo">
+              {% if u.rol == 'personal_administrativo' %}
+                <label class="permiso-saldo-negativo" title="Permite imputar sobre líneas sin saldo (dejarlas en negativo). La autorización vence sola a los {{ saldo_negativo_minutos }} minutos.">
+                  <input
+                    type="checkbox"
+                    class="chk-saldo-negativo"
+                    data-id="{{ u.id }}"
+                    data-nombre="{{ u.nombre|escapejs }}"
+                    data-restante="{{ u.saldo_negativo_restante }}"
+                    {% if u.saldo_negativo_restante > 0 %}checked{% endif %}
+                    {% if not u.is_active %}disabled{% endif %}
+                  >
+                  <span class="chk-saldo-negativo-texto">{% if u.saldo_negativo_restante > 0 %}Autorizado{% else %}No autorizado{% endif %}</span>
+                </label>
+              {% elif u.rol == 'admin' %}
+                <span title="El Administrador tiene esta autorización por su rol">Siempre (por rol)</span>
+              {% else %}
+                —
+              {% endif %}
+            </td>
             <td data-label="Fecha de alta">{{ u.fecha_creacion|date:"d/m/Y" }}</td>
 
             <td id="fecha-baja-{{ u.id }}" data-label="Fecha de baja">
@@ -132,7 +154,7 @@
             </td>
           </tr>
           {% empty %}
-          <tr class="fila-vacia"><td colspan="7">No hay usuarios registrados.</td></tr>
+          <tr class="fila-vacia"><td colspan="8">No hay usuarios registrados.</td></tr>
           {% endfor %}
         </tbody>
       </table>

@@ -596,6 +596,27 @@ input[type=number] {
   font-size: 1.05rem;
 }
 
+/* --- Campo "Asiento N°": minimalista en reposo, caja blanca al interactuar --- */
+#input-asiento {
+  font: inherit;                       /* misma tipografía, tamaño y bold que "Asiento N°" */
+  color: inherit;
+  background-color: #f7f476;           /* mismo amarillo del formulario */
+  border: 1.5px solid transparent;     /* el grosor se mantiene fijo para que no "salte" al cambiar de estado */
+  border-bottom-color: #000000;        /* en reposo: solo línea inferior negra */
+  border-radius: 0;
+  padding: 0.1rem 0.35rem;
+  outline: none;
+  box-shadow: none;
+}
+
+/* Hover y escritura: fondo blanco + contorno completo */
+#input-asiento:hover:not(:disabled),
+#input-asiento:focus {
+  background-color: #ffffff;
+  border-color: #000000;
+  box-shadow: none;                    /* anula el halo violeta del input:focus global */
+}
+
 .tabla-acciones {
   display: flex;
   justify-content: flex-end;
