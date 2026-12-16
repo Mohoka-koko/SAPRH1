@@ -65,6 +65,7 @@ TEMPLATES = [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                'accounts.context_processors.sesion',
             ],
         },
     },
@@ -125,8 +126,17 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 # ─────────────────────────────────────────────
 SESSION_COOKIE_HTTPONLY = True
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True   # Sesión muere al cerrar el navegador
-SESSION_COOKIE_AGE = 3600                # Sesión expira en 1 hora de inactividad
 
+# ── Cierre de sesión por INACTIVIDAD ─────────────────────────────────────
+# La sesión NO vence a las X horas de haber ingresado: vence cuando el usuario
+# pasa SESION_INACTIVIDAD_SEGUNDOS sin hacer nada. Mientras trabaja, se renueva.
+# Se puede cambiar sin tocar código con SESION_INACTIVIDAD_SEGUNDOS en el .env.
+SESION_INACTIVIDAD_SEGUNDOS = config('SESION_INACTIVIDAD_SEGUNDOS', default=30 * 60, cast=int)
+SESION_AVISO_SEGUNDOS = 120    # aviso en pantalla antes de cerrar la sesión
+SESION_GRACIA_SEGUNDOS = 120   # margen del servidor sobre el reloj del navegador
+
+# Respaldo de Django: nunca debe vencer ANTES que nuestro control de inactividad.
+SESSION_COOKIE_AGE = SESION_INACTIVIDAD_SEGUNDOS + SESION_GRACIA_SEGUNDOS + 300
 # Archivos multimedia para fotos de perfil
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'

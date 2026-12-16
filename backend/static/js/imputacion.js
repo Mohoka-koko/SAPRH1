@@ -166,7 +166,9 @@ document.addEventListener("DOMContentLoaded", function () {
 
         const miGeneracion = ++generacionRefresco;
         try {
-            const resp = await fetch(`/api/saldos-lineas/?ids=${ids.join(",")}`);
+            const resp = await fetch(`/api/saldos-lineas/?ids=${ids.join(",")}`, {
+                headers: { "X-Actividad-Pasiva": "1", "X-Requested-With": "XMLHttpRequest" },
+                });
             if (!resp.ok) return;
             const data = await resp.json();
             if (miGeneracion !== generacionRefresco) return;   // llegó una consulta más nueva

@@ -28,3 +28,4 @@ staticfiles/
 Thumbs.db
 .DS_Store
 backend/backup_db.json
+fotos.zip

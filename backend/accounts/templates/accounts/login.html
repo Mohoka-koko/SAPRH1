@@ -24,6 +24,10 @@
                 <img src= "{% static 'img/logo3.jpg' %}" class="logo-der" alt="Logo derecho">
             </div>
 
+            {% if aviso %}
+            <p class="aviso-sesion" role="alert">{{ aviso }}</p>
+            {% endif %}
+
             <form method="POST" action="{% url 'login' %}">
                 {% csrf_token %}
             

@@ -1,0 +1,8 @@
+{% load static %}{% if user.is_authenticated %}
+{# Control de inactividad de la sesión. Se incluye en las plantillas base de los paneles. #}
+<script src="{% static 'js/sesion.js' %}?v=1"
+        data-inactividad="{{ SESION_INACTIVIDAD_SEGUNDOS }}"
+        data-ping-url="{% url 'sesion_ping' %}"
+        data-expirada-url="{% url 'sesion_expirada' %}"
+        data-login-url="{% url 'login' %}"></script>
+{% endif %}

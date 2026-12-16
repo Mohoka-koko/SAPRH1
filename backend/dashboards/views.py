@@ -1,5 +1,7 @@
 #dashboards/views.py
 
+from django import forms
+from django.core.exceptions import ValidationError
 from django.contrib.auth import get_user_model
 from django.http import JsonResponse
 from django.utils import timezone
@@ -6633,7 +6635,10 @@ def cambiar_foto_perfil(request):
         }, status=400)
 
     # Validar que sea una imagen
-    if not foto.content_type.startswith('image/'):
+        
+    try:
+        forms.ImageField().clean(foto)
+    except ValidationError:
         return JsonResponse({
             'ok': False,
             'mensaje': 'El archivo seleccionado no es una imagen válida.'

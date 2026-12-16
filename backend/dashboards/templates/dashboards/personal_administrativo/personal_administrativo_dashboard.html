@@ -68,7 +68,13 @@
 
             <div class="user-card">
                 <div class="user-avatar">
-                    <i class="fa-solid fa-user"></i>
+                    {% if request.user.foto_perfil %}
+                        <img src="{{ request.user.foto_perfil.url }}" alt="Foto de perfil"
+                            style="width:100%;height:100%;object-fit:cover;border-radius:50%;"
+                            onerror="this.outerHTML='<i class=&quot;fa-solid fa-user&quot;></i>'">
+                    {% else %}
+                        <i class="fa-solid fa-user"></i>
+                    {% endif %}
                 </div>
 
                 <div class="user-info">
@@ -142,6 +148,9 @@
     </main>
 
     <script src="{% static 'js/notificaciones.js' %}?v=3"></script>
+    
+
+    {% include 'accounts/_sesion_script.html' %}
 
     {% block extra_js %}
     {% endblock %}

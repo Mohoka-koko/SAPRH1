@@ -448,6 +448,18 @@ function guardarFotoPerfil() {
             // Limpiar el selector de archivo
             input.value = "";
 
+            const avatar = document.querySelector(".user-avatar");
+
+            if (avatar) {
+                const img = document.createElement("img");
+                img.src = data.foto_url;
+                img.alt = "Foto de perfil";
+                img.style.cssText =
+                    "width:100%;height:100%;object-fit:cover;border-radius:50%;";
+                avatar.replaceChildren(img);
+            }
+
+
         }
 
     })
